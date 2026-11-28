@@ -1,0 +1,41 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# macOS and local settings
+.DS_Store
+.env
+.env.*
+ui.json
+romfs-receipts/
+*.log
+
+# Signing assets
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.pfx
+*.cer
+*.crt
+*.pem
+*.key
+*.p8
+*.keychain
+*.keychain-db
+*.gpg
+
+# IPA inputs, device data, and generated builds
+*.ipa
+*.app/
+*.xcarchive/
+*.xcresult/
+DerivedData/
+.nxsign-*/
+*.img
+*.bin
+*_build/
