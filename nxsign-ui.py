@@ -34,6 +34,7 @@ except ModuleNotFoundError as error:
 
 
 SETTINGS = Path.home() / "Library/Application Support/nxsign/ui.json"
+APP_VERSION = "v1.0.1"
 MODES = {"install": "Install over USB", "sign": "Save signed IPA", "both": "Save and install",
          "romfs": "Copy RomFS only"}
 BUNDLE_ID = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -511,6 +512,18 @@ def action_choices(separate_romfs):
     }
 
 
+def clear_background_focus(event):
+    widget = event.widget
+    if not isinstance(widget, str) and widget.winfo_class() in {
+        "Tk", "Toplevel", "TFrame", "TLabel", "TSeparator", "TProgressbar",
+    }:
+        widget.winfo_toplevel().focus_set()
+
+
+def clear_entry_selection(event):
+    event.widget.selection_clear()
+
+
 def apply_theme(root):
     root.configure(background=WINDOW)
     style = ttk.Style(root)
@@ -519,6 +532,7 @@ def apply_theme(root):
                     bordercolor=LINE, lightcolor=PANEL, darkcolor=INSET)
     style.configure("Panel.TFrame", background=PANEL)
     style.configure("Surface.TFrame", background=PANEL, borderwidth=1, relief="solid")
+    style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("Panel.TLabel", background=PANEL, foreground=TEXT)
     style.configure("Muted.Panel.TLabel", foreground=MUTED)
     style.configure("Accent.Panel.TLabel", foreground=ACCENT)
@@ -544,6 +558,8 @@ def apply_theme(root):
                         selectbackground=ACCENT, selectforeground=INSET)
         style.map(name, fieldbackground=[("disabled", "#303639"), ("readonly", INSET)],
                   foreground=[("disabled", MUTED), ("readonly", TEXT)], bordercolor=[("focus", ACCENT)])
+    style.configure("BundleId.TEntry", font=MONO_FONT, padding=(0, 2), borderwidth=0, relief="flat")
+    style.map("BundleId.TEntry", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", MUTED)])
     style.configure("TCheckbutton", background=PANEL, padding=(0, 4), indicatorcolor=INSET)
     style.map("TCheckbutton", background=[("active", PANEL)], indicatorcolor=[("selected", ACCENT)],
               foreground=[("disabled", MUTED)])
@@ -588,6 +604,7 @@ class App:
         self.transfer_size = 0
         self.percent = 0
         self.bar_indeterminate = False
+        self.activity_tail_job = None
 
         self.file_label = tk.StringVar(value="No IPA selected")
         self.target_label = tk.StringVar()
@@ -616,6 +633,7 @@ class App:
         self.bundle_id.trace_add("write", self.update_target_summary)
         self.device.trace_add("write", self.update_retry)
         self.update_controls()
+        root.bind("<Button-1>", clear_background_focus, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.createcommand("::tk::mac::Quit", self.close)
         root.after(60, self.poll_events)
@@ -625,8 +643,11 @@ class App:
             root.after_idle(lambda: self.load_ipa(initial_ipa))
 
     def build_window(self):
-        self.root.title("nxsign")
-        self.root.geometry("1090x655")
+        self.root.title(f"nxsign {APP_VERSION}")
+        width, height = 1090, 655
+        x = max(0, (self.root.winfo_screenwidth() - width) // 2)
+        y = max(0, (self.root.winfo_screenheight() - height) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(895, 565)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
@@ -634,7 +655,10 @@ class App:
         header = ttk.Frame(self.root, padding=(22, 12, 22, 10))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(0, weight=1)
-        ttk.Label(header, text="nxsign", font=("Helvetica Neue", 26, "bold")).grid(row=0, column=0, sticky="w")
+        brand = ttk.Frame(header)
+        brand.grid(row=0, column=0, sticky="w")
+        ttk.Label(brand, text="nxsign", font=("Helvetica Neue", 26, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(brand, text=APP_VERSION, style="Muted.TLabel").grid(row=0, column=1, sticky="s", padx=(10, 0), pady=(0, 4))
         self.settings_button = ttk.Button(header, text="Signing settings…", command=self.open_settings)
         self.settings_button.grid(row=0, column=1, sticky="e")
         self.fields.append(self.settings_button)
@@ -649,7 +673,7 @@ class App:
         form.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         form.columnconfigure(0, weight=1)
         form.rowconfigure(7, weight=1)
-        ttk.Label(form, text="Install", style="Title.Panel.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 14))
+        ttk.Label(form, text="Setup", style="Title.Panel.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 14))
 
         inputs = ttk.Frame(form, style="Panel.TFrame")
         inputs.grid(row=1, column=0, sticky="ew")
@@ -658,8 +682,15 @@ class App:
         choose = ttk.Button(inputs, text="Choose…", command=self.choose_ipa)
         choose.grid(row=0, column=2, padx=(7, 0))
         self.fields.append(choose)
-        self.bundle_summary = ttk.Label(inputs, textvariable=self.target_label, style="Muted.Panel.TLabel", wraplength=330)
-        self.bundle_summary.grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 12))
+        self.bundle_summary = ttk.Frame(inputs, style="Panel.TFrame")
+        self.bundle_summary.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 12))
+        self.bundle_summary.columnconfigure(0, weight=1)
+        ttk.Label(self.bundle_summary, text="Bundle ID", style="Muted.Panel.TLabel").grid(row=0, column=0, sticky="w")
+        self.bundle_id_field = ttk.Entry(self.bundle_summary, textvariable=self.target_label, width=1,
+                                        state="readonly", style="BundleId.TEntry")
+        self.bundle_id_field.grid(row=1, column=0, sticky="ew")
+        self.bundle_id_field.bind("<FocusOut>", clear_entry_selection, add="+")
+        self.bundle_summary.grid_remove()
 
         action = ttk.Frame(form, style="Panel.TFrame")
         action.grid(row=2, column=0, sticky="ew")
@@ -672,6 +703,7 @@ class App:
         self.mode_combo = ttk.Combobox(action, width=10, state="readonly")
         self.mode_combo.grid(row=1, column=1, columnspan=2, sticky="ew", pady=5)
         self.mode_combo.bind("<<ComboboxSelected>>", self.select_mode)
+        self.mode_combo.bind("<FocusOut>", clear_entry_selection, add="+")
         self.fields.append(self.mode_combo)
 
         self.destination_box = ttk.Frame(form, style="Panel.TFrame")
@@ -736,9 +768,15 @@ class App:
                            selectforeground=INSET, relief="flat", borderwidth=0, highlightthickness=1,
                            highlightcolor=LINE, highlightbackground=LINE)
         self.log.grid(row=7, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(activity, orient="vertical", command=self.log.yview)
-        scrollbar.grid(row=7, column=1, sticky="ns")
-        self.log.configure(yscrollcommand=scrollbar.set)
+        self.log_scrollbar = ttk.Scrollbar(activity, orient="vertical", command=self.scroll_activity)
+        self.log_scrollbar.grid(row=7, column=1, sticky="ns")
+        self.log_scrollbar.grid_remove()
+        self.log.configure(yscrollcommand=self.update_activity_scrollbar)
+        text_bindings = self.log.bind_class("Text")
+        for sequence in ("<MouseWheel>", "<TouchpadScroll>", "<Button-4>", "<Button-5>",
+                         "<Key-Prior>", "<Key-Next>", "<B1-Motion>"):
+            if sequence in text_bindings:
+                self.log.bind(sequence, self.cancel_activity_tail, add="+")
         self.paint_stages()
         self.layout_progress()
 
@@ -747,6 +785,7 @@ class App:
         widget = ttk.Combobox if combo else ttk.Entry
         field = widget(parent, width=12, textvariable=variable, state="readonly" if readonly else "normal")
         field.grid(row=row, column=1, sticky="ew", pady=4)
+        field.bind("<FocusOut>", clear_entry_selection, add="+")
         if track:
             self.fields.append(field)
         return field
@@ -755,10 +794,12 @@ class App:
         if self.running or self.settings_window is not None:
             return
         window = tk.Toplevel(self.root)
+        window.withdraw()
         self.settings_window = window
         window.title("Signing settings")
         window.transient(self.root)
         window.resizable(False, False)
+        window.bind("<Button-1>", clear_background_focus, add="+")
         pane = ttk.Frame(window, style="Panel.TFrame", padding=20, width=540)
         pane.grid(sticky="nsew")
         pane.columnconfigure(1, minsize=280, weight=1)
@@ -780,7 +821,9 @@ class App:
         x = self.root.winfo_rootx() + (self.root.winfo_width() - window.winfo_reqwidth()) // 2
         y = self.root.winfo_rooty() + 58
         window.geometry(f"+{max(0, x)}+{max(0, y)}")
-        window.wait_visibility()
+        window.deiconify()
+        if not window.winfo_viewable():
+            window.wait_visibility()
         window.grab_set()
         self.team_field.focus_set()
 
@@ -791,6 +834,7 @@ class App:
         self.save_preferences()
         self.settings_window.destroy()
         self.settings_window = self.team_field = self.identity_field = None
+        self.root.after_idle(self.root.focus_set)
 
     def choose_ipa(self):
         initial_dir = self.ipa.parent if self.ipa else self.settings.get("last_directory", Path.home() / "Downloads")
@@ -838,7 +882,12 @@ class App:
 
     def update_target_summary(self, *_):
         bundle = self.bundle_id.get().strip()
-        self.target_label.set(f"Bundle ID · {bundle}" if bundle else "")
+        self.target_label.set(bundle)
+        if bundle:
+            self.bundle_summary.grid()
+            self.bundle_id_field.xview_moveto(0)
+        else:
+            self.bundle_summary.grid_remove()
         self.update_retry()
 
     def choose_destination(self):
@@ -862,6 +911,7 @@ class App:
         mode, sync = action_choices(self.romfs_expected)[self.mode_combo.get()]
         self.copy_after.set(sync)
         self.mode.set(mode)
+        self.mode_combo.selection_range(0, "end")
 
     def refresh_devices(self):
         if self.discovering or self.running:
@@ -878,7 +928,9 @@ class App:
         choices = action_choices(self.romfs_expected)
         action = next((label for label, value in choices.items() if value == (mode, syncing)), next(iter(choices)))
         self.mode_combo.configure(values=list(choices))
-        self.mode_combo.set(action)
+        if self.mode_combo.get() != action:
+            self.mode_combo.set(action)
+            self.mode_combo.selection_clear()
         if mode == "sign":
             self.device_field.state(["disabled"])
         if self.discovering or mode == "sign":
@@ -917,14 +969,43 @@ class App:
             self.start_signing()
 
     def append_log(self, text, clear=False):
-        follow = clear or self.log.yview()[1] >= 0.995
+        follow = clear or self.following_activity()
         self.log.configure(state="normal")
         if clear:
             self.log.delete("1.0", "end")
         self.log.insert("end", text)
-        if follow:
-            self.log.see("end")
         self.log.configure(state="disabled")
+        if follow:
+            self.queue_activity_tail()
+
+    def following_activity(self):
+        return self.activity_tail_job is not None or self.log.yview()[1] >= 1.0
+
+    def queue_activity_tail(self):
+        if self.activity_tail_job is None:
+            self.activity_tail_job = self.root.after_idle(self.follow_activity_tail)
+
+    def follow_activity_tail(self):
+        # Text wraps and progress rows can resize the log between queued events.
+        self.log.update_idletasks()
+        self.log.yview_moveto(1.0)
+        self.activity_tail_job = None
+
+    def cancel_activity_tail(self, _event=None):
+        if self.activity_tail_job is not None:
+            self.root.after_cancel(self.activity_tail_job)
+            self.activity_tail_job = None
+
+    def scroll_activity(self, *args):
+        self.cancel_activity_tail()
+        self.log.yview(*args)
+
+    def update_activity_scrollbar(self, first, last):
+        self.log_scrollbar.set(first, last)
+        if float(first) > 0 or float(last) < 1:
+            self.log_scrollbar.grid()
+        else:
+            self.log_scrollbar.grid_remove()
 
     def copy_log(self):
         self.root.clipboard_clear()
@@ -994,6 +1075,7 @@ class App:
             label.configure(text=name, style=style)
 
     def layout_progress(self):
+        follow = self.following_activity()
         has_stages = bool(self.job_stages)
         show_summary = self.running or has_stages
         for widget, visible in (
@@ -1007,6 +1089,8 @@ class App:
                 widget.grid()
             else:
                 widget.grid_remove()
+        if follow:
+            self.queue_activity_tail()
 
     def set_phase(self, title, stage, busy=True, failed=False):
         if self.bar_indeterminate:
@@ -1169,6 +1253,7 @@ class App:
                                 parent=self.root)
             return
         self.save_preferences()
+        self.cancel_activity_tail()
         self.root.destroy()
 
 

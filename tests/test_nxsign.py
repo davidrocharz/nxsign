@@ -8,8 +8,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zipfile
 
 import nxsign
@@ -94,6 +95,109 @@ class IpaTests(unittest.TestCase):
             with zipfile.ZipFile(ipa) as archive:
                 with self.assertRaisesRegex(nxsign.SigningError, "Invalid IPA entry"):
                     nxsign.index_archive(archive)
+
+
+class UiInteractionTests(unittest.TestCase):
+    def test_background_releases_focus_without_stealing_it_from_controls(self):
+        widget = Mock()
+        event = SimpleNamespace(widget=widget)
+        widget.winfo_class.return_value = "TButton"
+        ui.clear_background_focus(event)
+        widget.winfo_toplevel.assert_not_called()
+        widget.winfo_class.return_value = "TFrame"
+        ui.clear_background_focus(event)
+        widget.winfo_toplevel.return_value.focus_set.assert_called_once_with()
+        ui.clear_entry_selection(event)
+        widget.selection_clear.assert_called_once_with()
+
+    def test_closing_signing_settings_returns_focus_to_the_window(self):
+        app = ui.App.__new__(ui.App)
+        app.root, app.settings_window, app.save_preferences = Mock(), Mock(), Mock()
+        app.original_id = None
+        window = app.settings_window
+        app.close_settings()
+        window.destroy.assert_called_once_with()
+        self.assertIsNone(app.settings_window)
+        app.root.after_idle.assert_called_once_with(app.root.focus_set)
+
+    def test_signing_settings_are_positioned_before_the_window_is_shown(self):
+        app = ui.App.__new__(ui.App)
+        app.running, app.settings_window, app.ipa = False, None, None
+        app.root, app.entry = Mock(), Mock()
+        app.available_teams, app.identity_options = [], {}
+        app.team = app.identity = app.namespace = app.bundle_id = app.provision = Mock()
+        app.root.winfo_rootx.return_value = 200
+        app.root.winfo_rooty.return_value = 100
+        app.root.winfo_width.return_value = 1000
+        window = Mock()
+        window.winfo_reqwidth.return_value = 500
+        window.winfo_viewable.return_value = False
+        with patch.object(ui, "tk", SimpleNamespace(Toplevel=lambda _: window)), \
+                patch.object(ui, "ttk", Mock(), create=True):
+            app.open_settings()
+        calls = [call[0] for call in window.method_calls]
+        self.assertLess(calls.index("withdraw"), calls.index("update_idletasks"))
+        self.assertLess(calls.index("geometry"), calls.index("deiconify"))
+        self.assertLess(calls.index("deiconify"), calls.index("wait_visibility"))
+        self.assertLess(calls.index("wait_visibility"), calls.index("grab_set"))
+        window.geometry.assert_called_once_with("+450+158")
+
+    def test_bundle_summary_displays_the_identifier_without_prefix_text(self):
+        app = ui.App.__new__(ui.App)
+        app.bundle_id, app.target_label, app.bundle_summary = Mock(), Mock(), Mock()
+        app.bundle_id_field, app.update_retry = Mock(), Mock()
+        app.bundle_id.get.return_value = f" {BUNDLE_ID} "
+        app.update_target_summary()
+        app.target_label.set.assert_called_once_with(BUNDLE_ID)
+        app.bundle_summary.grid.assert_called_once_with()
+        app.bundle_id_field.xview_moveto.assert_called_once_with(0)
+        app.bundle_id.get.return_value = ""
+        app.update_target_summary()
+        app.bundle_summary.grid_remove.assert_called_once_with()
+
+    def test_action_selection_extends_to_end_of_new_label(self):
+        app = ui.App.__new__(ui.App)
+        app.romfs_expected = None
+        app.mode_combo, app.copy_after, app.mode = Mock(), Mock(), Mock()
+        for label, mode in (("Save signed IPA", "sign"), ("Install over USB", "install")):
+            app.mode_combo.get.return_value = label
+            app.select_mode(None)
+            app.mode.set.assert_called_with(mode)
+        self.assertEqual(app.mode_combo.selection_range.call_count, 2)
+        app.mode_combo.selection_range.assert_called_with(0, "end")
+
+    def test_scrollbar_only_appears_when_content_overflows(self):
+        app = ui.App.__new__(ui.App)
+        app.log_scrollbar = Mock()
+        app.update_activity_scrollbar("0.0", "1.0")
+        app.log_scrollbar.grid_remove.assert_called_once_with()
+        app.log_scrollbar.grid.assert_not_called()
+        app.update_activity_scrollbar("0.25", "1.0")
+        app.log_scrollbar.grid.assert_called_once_with()
+        app.update_activity_scrollbar("0.0", "1.0")
+        self.assertEqual(app.log_scrollbar.grid_remove.call_count, 2)
+
+    def test_log_follows_a_burst_and_respects_manual_scrollback(self):
+        app = ui.App.__new__(ui.App)
+        app.root, app.log = Mock(), Mock()
+        app.activity_tail_job = None
+        app.root.after_idle.return_value = "tail"
+        app.log.yview.return_value = (0.2, 1.0)
+        app.append_log("Installing\n")
+        app.log.yview.return_value = (0.2, 0.8)
+        app.append_log("Syncing RomFS\n")
+        app.append_log("Verifying device copy\n")
+        app.root.after_idle.assert_called_once_with(app.follow_activity_tail)
+        app.follow_activity_tail()
+        app.log.yview_moveto.assert_called_once_with(1.0)
+        app.log.yview.return_value = (0.0, 0.5)
+        app.append_log("Finished\n")
+        self.assertIsNone(app.activity_tail_job)
+        app.append_log("New job\n", clear=True)
+        app.scroll_activity("moveto", "0.0")
+        app.root.after_cancel.assert_called_once_with("tail")
+        app.log.yview.assert_called_with("moveto", "0.0")
+        self.assertIsNone(app.activity_tail_job)
 
 
 class RomFSTests(unittest.TestCase):
